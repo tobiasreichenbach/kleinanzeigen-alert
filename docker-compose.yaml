@@ -1,10 +1,22 @@
-version: '3'
 services:
   kleinanzeigen:
     build: .
     environment:
       - TELEGRAM_APITOKEN=myToken
       - DB_PATH=/data/alert.db
+      # eBay pages are loaded in headless Chrome (browserless). Remove to use plain HTTP.
+      - BROWSER_WS_URL=ws://browserless:3000?token=myBrowserToken
     volumes:
       - ./data:/data
+    depends_on:
+      - browserless
+    restart: always
+
+  browserless:
+    image: ghcr.io/browserless/chromium
+    environment:
+      - TOKEN=myBrowserToken
+      - CONCURRENT=1
+      - QUEUED=5
+      - TIMEOUT=60000
     restart: always

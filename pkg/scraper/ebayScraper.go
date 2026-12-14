@@ -73,42 +73,58 @@ func ebayNewestFirst(link string) string {
 	return u.String()
 }
 
-// GetEbayAds fetches the first result page of an eBay search
+// GetEbayAds fetches the first result page of an eBay search. With BROWSER_WS_URL
+// set the page is loaded in a remote Chrome, otherwise with a plain HTTP request.
 func GetEbayAds(link string) ([]Ad, error) {
-	log.Debug().Msg("scraping ebay for ads")
+	log.Debug().Bool("browser", useBrowser()).Msg("scraping ebay for ads")
 
-	client := http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, ebayNewestFirst(link), nil)
-	if err != nil {
-		return nil, err
+	link = ebayNewestFirst(link)
+
+	var page string
+	var err error
+	if useBrowser() {
+		page, err = fetchWithBrowser(link, "li[data-listingid], .srp-results")
+	} else {
+		page, err = fetchEbayHTTP(link)
 	}
-	setBrowserHeaders(req, false)
-
-	res, err := client.Do(req)
 	if err != nil {
-		log.Error().Err(err).Msg("error while scraping ebay")
-		return nil, err
-	}
-	defer res.Body.Close()
-
-	if res.StatusCode != http.StatusOK {
-		log.Error().Str("status_code", res.Status).Msg("error while scraping ebay")
-		return nil, fmt.Errorf("unexpected status %s", res.Status)
-	}
-
-	body, err := ioutil.ReadAll(res.Body)
-	if err != nil {
+		log.Error().Err(err).Bool("browser", useBrowser()).Msg("error while scraping ebay")
 		return nil, err
 	}
 
-	ads, err := parseEbayResults(string(body))
+	ads, err := parseEbayResults(page)
 	if err != nil {
-		log.Error().Err(err).Msg("could not parse ebay search result, page format might have changed")
+		log.Error().Err(err).Msg("could not parse ebay search result, page format might have changed or request was blocked")
 		return nil, err
 	}
 
 	log.Debug().Int("number_of_ads", len(ads)).Msg("scraped ebay ads")
 	return ads, nil
+}
+
+func fetchEbayHTTP(link string) (string, error) {
+	client := http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, link, nil)
+	if err != nil {
+		return "", err
+	}
+	setBrowserHeaders(req, false)
+
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("unexpected status %s", res.Status)
+	}
+
+	body, err := ioutil.ReadAll(res.Body)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
 }
 
 // parseEbayResults extracts the listings of an eBay search result page.

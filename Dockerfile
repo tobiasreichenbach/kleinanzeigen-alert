@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS build
+FROM golang:1.25-alpine AS build
 RUN apk add --no-cache gcc musl-dev
 # old go-sqlite3 needs this to compile against current musl
 ENV CGO_ENABLED=1 CGO_CFLAGS=-D_LARGEFILE64_SOURCE

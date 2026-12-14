@@ -15,7 +15,11 @@ Run with docker-compose:
     nano docker-compose.yaml //replace mytoken with your obtained token
     docker-compose up
 ```
-with go on your system:
+eBay search pages are loaded in a headless Chrome ([browserless](https://github.com/browserless/browserless), started by docker-compose) because eBay often blocks plain HTTP requests.
+Change `myBrowserToken` in `docker-compose.yaml` (it appears twice). Without `BROWSER_WS_URL` eBay is fetched with plain HTTP.
+Note: browserless is licensed under SSPL, which is free for non-commercial use.
+
+with go on your system (Go 1.25+):
 
 ```bash
     git clone https://github.com/DanielStefanK/kleinanzeigen-alert.git alert && cd alert
