@@ -3,6 +3,7 @@ package telegram
 import (
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"strconv"
 	"strings"
@@ -84,7 +85,7 @@ func (b *Bot) Start() {
 			case "add":
 				go func() {
 					msg := "success"
-					q, success := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage)
+					q, success := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage.AddNewQuery)
 
 					if !success {
 						msg = "Um eine Suche hinzuzufügen schreibe <code>/add {Suchbegriff}, {Stadt/PLZ}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}, {Min Preis ohne \"€\", \",\",\".\"}?</code>"
@@ -100,15 +101,34 @@ func (b *Bot) Start() {
 
 					b.sendMsgRaw(msg, update.Message.Chat.ID)
 				}()
+			case "ebay":
+				go func() {
+					msg := "success"
+					q, success := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage.AddNewEbayQuery)
+
+					if !success {
+						msg = "Um eine eBay-Suche hinzuzufügen schreibe <code>/ebay {Suchbegriff}, {PLZ oder Deutschland}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}?, {Min Preis ohne \"€\", \",\",\".\"}?</code>"
+					} else {
+						msg = fmt.Sprintf("eBay-Suche für <b>%s</b> in <b>%s</b> hinzugefügt. ID: <b>%d</b>", q.Term, q.CityName, q.ID)
+						log.Info().
+							Str("telegram_username", update.Message.Chat.UserName).
+							Str("term", q.Term).
+							Str("city", q.CityName).
+							Int("radius", q.Radius).
+							Msg("added new ebay query.")
+					}
+
+					b.sendMsgRaw(msg, update.Message.Chat.ID)
+				}()
 			case "link":
 				go func() {
 					msg := "success"
 					q, err := b.storage.AddNewQueryViaLink(update.Message.CommandArguments(), update.Message.Chat.ID)
 
 					if err != nil {
-						msg = "Um eine Suche via Link hinzuzufügen nutze <code>/add {link}</code> mit einem validen Link"
+						msg = "Um eine Suche via Link hinzuzufügen nutze <code>/link {link}</code> mit einem validen Kleinanzeigen- oder eBay-Suchlink"
 					} else {
-						msg = fmt.Sprintf("Linksuche für <b>%s</b> hinzugefügt. ID: <b>%d</b>", *q.CustomLink, q.ID)
+						msg = fmt.Sprintf("%s-Linksuche für <b>%s</b> hinzugefügt. ID: <b>%d</b>", platformName(*q), html.EscapeString(*q.CustomLink), q.ID)
 						log.Info().
 							Str("telegram_username", update.Message.Chat.UserName).
 							Str("link", *q.CustomLink).
@@ -175,6 +195,7 @@ func (b *Bot) SendAds(chatID int64, ads []scraper.Ad, q model.Query) error {
 		if q.CustomLink != nil {
 			term = "Link"
 		}
+		term = platformName(q) + ": " + term
 
 		err := b.sendMsg(formatAd(ad, term, int(q.ID)), formatAdRaw(ad, term, int(q.ID)), chatID)
 		if err != nil {
@@ -240,8 +261,9 @@ func (b *Bot) sendMsg(msg string, raw string, chatID int64) error {
 func formatQuery(q model.Query) string {
 	var b strings.Builder
 	f := fmt.Sprintf
+	b.WriteString(f("Plattform: <b>%s</b>\n", platformName(q)))
 	if q.CustomLink != nil {
-		b.WriteString(f("Link: %s\n", *q.CustomLink))
+		b.WriteString(f("Link: %s\n", html.EscapeString(*q.CustomLink)))
 		b.WriteString(f("ID: <b>%v</b>", q.ID))
 	} else {
 		b.WriteString(f("Suchbegriff: <b>%s</b>\n", q.Term))
@@ -264,6 +286,7 @@ func formatQuery(q model.Query) string {
 func formatQueryRaw(q model.Query) string {
 	var b strings.Builder
 	f := fmt.Sprintf
+	b.WriteString(f("Plattform: %s\n", platformName(q)))
 
 	if q.CustomLink != nil {
 		b.WriteString(f("Link: %s\n", *q.CustomLink))
@@ -307,7 +330,17 @@ func formatAdRaw(ad scraper.Ad, term string, id int) string {
 	return b.String()
 }
 
-func getQueryFromArgs(args string, chatID int64, s *storage.Storage) (*model.Query, bool) {
+// addQueryFunc creates a query, e.g. storage.AddNewQuery or storage.AddNewEbayQuery
+type addQueryFunc func(term string, city string, radius int, price *int, minPrice *int, chatID int64) (*model.Query, error)
+
+func platformName(q model.Query) string {
+	if q.IsEbay() {
+		return "eBay"
+	}
+	return "Kleinanzeigen"
+}
+
+func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query, bool) {
 	arr := strings.SplitN(args, ",", -1)
 
 	if len(arr) < 3 || len(arr) > 5 {
@@ -338,20 +371,20 @@ func getQueryFromArgs(args string, chatID int64, s *storage.Storage) (*model.Que
 				return nil, false
 			}
 
-			q, err = s.AddNewQuery(term, city, radius, &price, &minPrice, chatID)
+			q, err = add(term, city, radius, &price, &minPrice, chatID)
 		} else {
-			q, err = s.AddNewQuery(term, city, radius, &price, nil, chatID)
+			q, err = add(term, city, radius, &price, nil, chatID)
 		}
 
 	} else {
-		q, err = s.AddNewQuery(term, city, radius, nil, nil, chatID)
+		q, err = add(term, city, radius, nil, nil, chatID)
 	}
 
 	if err != nil {
 		log.Warn().Err(err).
-			Str("term", q.Term).
-			Str("city", q.CityName).
-			Int("radius", q.Radius).
+			Str("term", term).
+			Str("city", city).
+			Int("radius", radius).
 			Msg("could not create query")
 
 		return nil, false
@@ -367,6 +400,15 @@ func generateHelpText() string {
 	b.WriteString(f("schreibe <code>/add {Suchbegriff}, {Stadt/PLZ}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}?, {Min Preis ohne \"€\", \",\",\".\"}?</code>\n"))
 	b.WriteString(f("z.B. <code>/add Fahrrad, Köln, 20</code>\n"))
 	b.WriteString(f("Dies führt jede minute eine Suche aus und du kommst die neuesten Einträge hier.\n"))
+
+	b.WriteString(f("\n"))
+	b.WriteString(f("<u>eBay-Suchen hinzufügen</u>\n"))
+	b.WriteString(f("schreibe <code>/ebay {Suchbegriff}, {PLZ oder Deutschland}, {Radius}, {Max Preis}?, {Min Preis}?</code>\n"))
+	b.WriteString(f("z.B. <code>/ebay Fahrrad, 50667, 20</code>\n"))
+
+	b.WriteString(f("\n"))
+	b.WriteString(f("<u>Suche per Link</u>\n"))
+	b.WriteString(f("schreibe <code>/link {Link}</code> mit einem Kleinanzeigen- oder eBay-Suchlink\n"))
 
 	b.WriteString(f("\n"))
 	b.WriteString(f("<u>Listen von alles Suchen</u>\n"))

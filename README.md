@@ -33,6 +33,11 @@ This will perform a search every minute and you will get the latest entries here
 
 To search all of Germany use `Deutschland` as city, e.g. `/add bicycle, Deutschland, 0`
 
+### Add eBay search
+write `/ebay {search term}, {zip code or Deutschland}, {radius}, {optional max price}?, {optional min price}?`
+e.g. `/ebay bicycle, 50667, 20`
+Searches ebay.de (newest listings first). eBay only accepts postal codes as location, not city names.
+
 ### Search lists of everything
 write `/list`
 This will list all your current searches
@@ -45,7 +50,7 @@ You get the ID from the list command. This will delete the search and you will n
 
 ### Add Custom Link
 write `/link {Link}`
-You can also provide a custom link for the bot to scrape. This link is validated to be something like `https://www.kleinanzeigen.de/s-XXXX`.
+You can also provide a custom link for the bot to scrape. This link is validated to be something like `https://www.kleinanzeigen.de/s-XXXX` or an eBay search link like `https://www.ebay.de/sch/i.html?_nkw=XXXX` (eBay links are always sorted by newest listings).
 
 
 ## Author

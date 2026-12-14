@@ -3,6 +3,8 @@ package storage
 import (
 	"errors"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -95,31 +97,79 @@ func (s *Storage) AddNewQuery(term string, city string, radius int, price *int, 
 	return &query, nil
 }
 
+var zipRe = regexp.MustCompile(`^\d{5}$`)
+
+// AddNewEbayQuery adds a new eBay search. location must be a German postal code
+// or "Deutschland" (searches everywhere).
+func (s *Storage) AddNewEbayQuery(term string, location string, radius int, price *int, minPrice *int, chatID int64) (*model.Query, error) {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		return nil, errors.New("empty search term")
+	}
+
+	zip := strings.TrimSpace(location)
+	cityName := zip
+	switch strings.ToLower(zip) {
+	case "", "deutschland", "ganz deutschland", "de", "0", "alle", "überall":
+		zip, cityName = "", "Deutschland"
+	default:
+		if !zipRe.MatchString(zip) {
+			return nil, errors.New("ebay location must be a postal code")
+		}
+	}
+
+	query := model.Query{ChatID: chatID, Term: term, Radius: radius, CityName: cityName, MaxPrice: price, MinPrice: minPrice, Platform: model.PlatformEbay}
+	link := scraper.EbaySearchLink(term, zip, radius, price, minPrice)
+
+	latestAds, err := scraper.GetEbayAds(link)
+	if err != nil {
+		return nil, errors.New("could not get latest ads")
+	}
+
+	return s.createWithAds(&query, latestAds)
+}
+
 func (s *Storage) AddNewQueryViaLink(link string, chatID int64) (*model.Query, error) {
-	if link == "" || !scraper.CheckUrl(link) {
+	link = strings.TrimSpace(link)
+
+	var query model.Query
+	var latestAds []scraper.Ad
+	var err error
+
+	switch {
+	case link != "" && scraper.CheckUrl(link):
+		query = model.Query{ChatID: chatID, CustomLink: &link}
+		latestAds, err = scraper.GetAds(1, "", 0, 0, nil, nil, &link)
+	case link != "" && scraper.CheckEbayUrl(link):
+		query = model.Query{ChatID: chatID, CustomLink: &link, Platform: model.PlatformEbay}
+		latestAds, err = scraper.GetEbayAds(link)
+	default:
 		return nil, errors.New("invalid link")
 	}
 
-	query := model.Query{ChatID: chatID, CustomLink: &link}
-	err := s.db.Create(&query).Error
-
 	if err != nil {
+		return nil, errors.New("could not get latest ads")
+	}
+
+	return s.createWithAds(&query, latestAds)
+}
+
+// createWithAds stores a query together with its current ads, so only ads that
+// appear later are sent to the user.
+func (s *Storage) createWithAds(query *model.Query, ads []scraper.Ad) (*model.Query, error) {
+	if err := s.db.Create(query).Error; err != nil {
 		log.Error().Err(err).Msg("could not create query")
 		return nil, errors.New("could not create query")
 	}
 
-	latestAds, err := scraper.GetAds(1, "", 0, 0, nil, nil, &link)
-	if err != nil {
-		return nil, errors.New("could not get latest ads")
-	}
-	err = s.storeLatestAds(latestAds, query.ID)
+	err := s.storeLatestAds(ads, query.ID)
 
 	if err != nil {
 		log.Error().Err(err).Msg("could not store latest ads")
 		return nil, errors.New("could not store latest ads")
 	}
 
-	return &query, nil
+	return query, nil
 }
 
 // GetQueries gets all the queries from the db
@@ -200,7 +250,17 @@ func (s *Storage) GetLatest(id uint) ([]scraper.Ad, error) {
 		return make([]scraper.Ad, 0, 0), nil
 	}
 
-	latest, err := scraper.GetAds(1, q.Term, q.City, q.Radius, q.MaxPrice, q.MinPrice, q.CustomLink)
+	var latest []scraper.Ad
+	var err error
+	if q.IsEbay() {
+		link := scraper.EbaySearchLink(q.Term, ebayZip(q), q.Radius, q.MaxPrice, q.MinPrice)
+		if q.CustomLink != nil {
+			link = *q.CustomLink
+		}
+		latest, err = scraper.GetEbayAds(link)
+	} else {
+		latest, err = scraper.GetAds(1, q.Term, q.City, q.Radius, q.MaxPrice, q.MinPrice, q.CustomLink)
+	}
 
 	if err != nil {
 		return nil, errors.New("could not get latest ads")
@@ -210,6 +270,14 @@ func (s *Storage) GetLatest(id uint) ([]scraper.Ad, error) {
 
 	s.storeLatestAds(diff, q.ID)
 	return diff, nil
+}
+
+// ebayZip returns the postal code of an eBay query, empty for all of Germany
+func ebayZip(q *model.Query) string {
+	if zipRe.MatchString(q.CityName) {
+		return q.CityName
+	}
+	return ""
 }
 
 // DeleteOlderAds deletes all ads older that 7 days

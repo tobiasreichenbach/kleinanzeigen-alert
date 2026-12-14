@@ -17,6 +17,18 @@ type Query struct {
 	MinPrice         *int
 	CustomLink       *string `gorm:"type:varchar(1000)"`
 	FailedPreviously bool
+	// Platform is PlatformKleinanzeigen (also for old rows with an empty value) or PlatformEbay
+	Platform string `gorm:"type:varchar(20)"`
+}
+
+const (
+	PlatformKleinanzeigen = ""
+	PlatformEbay          = "ebay"
+)
+
+// IsEbay reports whether the query searches on eBay
+func (q *Query) IsEbay() bool {
+	return q.Platform == PlatformEbay
 }
 
 // AfterDelete delete all assiciated ads
