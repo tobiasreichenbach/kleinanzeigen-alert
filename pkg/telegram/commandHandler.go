@@ -85,9 +85,9 @@ func (b *Bot) Start() {
 			case "add":
 				go func() {
 					msg := "success"
-					q, success := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage.AddNewQuery)
+					q, err := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage.AddNewQuery)
 
-					if !success {
+					if err != nil {
 						msg = "Um eine Suche hinzuzufügen schreibe <code>/add {Suchbegriff}, {Stadt/PLZ}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}, {Min Preis ohne \"€\", \",\",\".\"}?</code>"
 					} else {
 						msg = fmt.Sprintf("Suche für <b>%s</b> in <b>%s</b> hinzugefügt. ID: <b>%d</b>", q.Term, q.CityName, q.ID)
@@ -104,9 +104,17 @@ func (b *Bot) Start() {
 			case "ebay":
 				go func() {
 					msg := "success"
-					q, success := getQueryFromArgs(update.Message.CommandArguments(), update.Message.Chat.ID, b.storage.AddNewEbayQuery)
+					chatID := update.Message.Chat.ID
+					args := update.Message.CommandArguments()
+					if strings.TrimSpace(args) != "" {
+						b.sendMsgRaw("eBay-Suche wird angelegt, das kann bis zu einer Minute dauern …", chatID)
+					}
 
-					if !success {
+					q, err := getQueryFromArgs(args, chatID, b.storage.AddNewEbayQuery)
+
+					if err != nil && !errors.Is(err, errInvalidArgs) && !errors.Is(err, storage.ErrInvalidLocation) {
+						msg = "eBay-Anzeigen konnten nicht geladen werden. eBay blockiert den Bot eventuell gerade, versuche es später noch einmal."
+					} else if err != nil {
 						msg = "Um eine eBay-Suche hinzuzufügen schreibe <code>/ebay {Suchbegriff}, {PLZ oder Deutschland}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}?, {Min Preis ohne \"€\", \",\",\".\"}?</code>"
 					} else {
 						msg = fmt.Sprintf("eBay-Suche für <b>%s</b> in <b>%s</b> hinzugefügt. ID: <b>%d</b>", q.Term, q.CityName, q.ID)
@@ -252,7 +260,10 @@ func (b *Bot) sendMsg(msg string, raw string, chatID int64) error {
 			if err != nil {
 				log.Warn().Err(err).Str("send_message", msg).Msg("could not send telegram message")
 			}
+			return nil
 		}
+
+		log.Warn().Err(err).Int64("chat_id", chatID).Msg("could not send telegram message")
 	}
 
 	return nil
@@ -340,11 +351,14 @@ func platformName(q model.Query) string {
 	return "Kleinanzeigen"
 }
 
-func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query, bool) {
+// errInvalidArgs means the command arguments could not be parsed
+var errInvalidArgs = errors.New("invalid arguments")
+
+func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query, error) {
 	arr := strings.SplitN(args, ",", -1)
 
 	if len(arr) < 3 || len(arr) > 5 {
-		return nil, false
+		return nil, errInvalidArgs
 	}
 
 	term := arr[0]
@@ -352,7 +366,7 @@ func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query
 
 	radius, err := strconv.Atoi(strings.Trim(arr[2], " "))
 	if err != nil {
-		return nil, false
+		return nil, errInvalidArgs
 	}
 
 	var q *model.Query
@@ -361,14 +375,14 @@ func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query
 		price, err := strconv.Atoi(strings.Trim(arr[3], " "))
 
 		if err != nil {
-			return nil, false
+			return nil, errInvalidArgs
 		}
 
 		if len(arr) > 4 {
 			minPrice, err := strconv.Atoi(strings.Trim(arr[4], " "))
 
 			if err != nil {
-				return nil, false
+				return nil, errInvalidArgs
 			}
 
 			q, err = add(term, city, radius, &price, &minPrice, chatID)
@@ -387,10 +401,10 @@ func getQueryFromArgs(args string, chatID int64, add addQueryFunc) (*model.Query
 			Int("radius", radius).
 			Msg("could not create query")
 
-		return nil, false
+		return nil, err
 	}
 
-	return q, true
+	return q, nil
 }
 
 func generateHelpText() string {

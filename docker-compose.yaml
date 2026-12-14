@@ -1,11 +1,16 @@
+# Values come from a .env file next to this file (or Portainer's stack
+# environment variables):
+#   TELEGRAM_APITOKEN=123456789:AA...
+#   BROWSER_TOKEN=some-random-secret
 services:
   kleinanzeigen:
+    image: ghcr.io/tobiasreichenbach/kleinanzeigen-alert:latest
     build: .
     environment:
-      - TELEGRAM_APITOKEN=myToken
+      - TELEGRAM_APITOKEN=${TELEGRAM_APITOKEN:?TELEGRAM_APITOKEN missing in .env}
       - DB_PATH=/data/alert.db
       # eBay pages are loaded in headless Chrome (browserless). Remove to use plain HTTP.
-      - BROWSER_WS_URL=ws://browserless:3000?token=myBrowserToken
+      - BROWSER_WS_URL=ws://browserless:3000?token=${BROWSER_TOKEN:?BROWSER_TOKEN missing in .env}
     volumes:
       - ./data:/data
     depends_on:
@@ -15,7 +20,7 @@ services:
   browserless:
     image: ghcr.io/browserless/chromium
     environment:
-      - TOKEN=myBrowserToken
+      - TOKEN=${BROWSER_TOKEN:?BROWSER_TOKEN missing in .env}
       - CONCURRENT=1
       - QUEUED=5
       - TIMEOUT=60000

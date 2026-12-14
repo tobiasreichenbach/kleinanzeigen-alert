@@ -99,6 +99,9 @@ func (s *Storage) AddNewQuery(term string, city string, radius int, price *int, 
 
 var zipRe = regexp.MustCompile(`^\d{5}$`)
 
+// ErrInvalidLocation is returned for eBay searches whose location is no postal code
+var ErrInvalidLocation = errors.New("ebay location must be a postal code or Deutschland")
+
 // AddNewEbayQuery adds a new eBay search. location must be a German postal code
 // or "Deutschland" (searches everywhere).
 func (s *Storage) AddNewEbayQuery(term string, location string, radius int, price *int, minPrice *int, chatID int64) (*model.Query, error) {
@@ -114,7 +117,7 @@ func (s *Storage) AddNewEbayQuery(term string, location string, radius int, pric
 		zip, cityName = "", "Deutschland"
 	default:
 		if !zipRe.MatchString(zip) {
-			return nil, errors.New("ebay location must be a postal code")
+			return nil, ErrInvalidLocation
 		}
 	}
 
