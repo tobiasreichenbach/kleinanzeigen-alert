@@ -134,16 +134,53 @@ type ebayImage struct {
 // ebayImageSizeRe matches the size part of eBay image links, e.g. "/s-l225.jpg"
 var ebayImageSizeRe = regexp.MustCompile(`/s-l\d+\.`)
 
+type ebayCategory struct {
+	CategoryID   string `json:"categoryId"`
+	CategoryName string `json:"categoryName"`
+}
+
+// ebayExcludedCategoryWords marks categories whose listings are dropped, e.g.
+// "Sport-Sammelkarten": searches for a club bring up lots of trading cards
+// (Topps, Panini). Matched case-insensitively against all category names of
+// an item (leaf and parents).
+var ebayExcludedCategoryWords = []string{"sammelkarte", "trading card"}
+
+// ebayCardTermWords: a search term containing one of these is about cards,
+// so nothing is filtered for it
+var ebayCardTermWords = []string{"karte", "card", "topps", "panini", "sammel"}
+
+// excludedEbayCategory reports whether an item should be dropped because of
+// its category. It errs on the side of keeping items: without categories, or
+// when the search itself is about cards, nothing is dropped.
+func excludedEbayCategory(term string, categories []ebayCategory) (bool, string) {
+	t := strings.ToLower(term)
+	for _, w := range ebayCardTermWords {
+		if strings.Contains(t, w) {
+			return false, ""
+		}
+	}
+	for _, c := range categories {
+		name := strings.ToLower(c.CategoryName)
+		for _, w := range ebayExcludedCategoryWords {
+			if strings.Contains(name, w) {
+				return true, c.CategoryName
+			}
+		}
+	}
+	return false, ""
+}
+
 type ebaySearchResponse struct {
 	ItemSummaries []struct {
-		ItemID       string      `json:"itemId"`
-		LegacyItemID string      `json:"legacyItemId"`
-		Title        string      `json:"title"`
-		ItemWebURL   string      `json:"itemWebUrl"`
-		Price        *ebayPrice  `json:"price"`
-		Created      time.Time   `json:"itemCreationDate"`
-		Image        *ebayImage  `json:"image"`
-		Thumbnails   []ebayImage `json:"thumbnailImages"`
+		ItemID       string         `json:"itemId"`
+		Categories   []ebayCategory `json:"categories"`
+		LegacyItemID string         `json:"legacyItemId"`
+		Title        string         `json:"title"`
+		ItemWebURL   string         `json:"itemWebUrl"`
+		Price        *ebayPrice     `json:"price"`
+		Created      time.Time      `json:"itemCreationDate"`
+		Image        *ebayImage     `json:"image"`
+		Thumbnails   []ebayImage    `json:"thumbnailImages"`
 		ItemLocation struct {
 			PostalCode string `json:"postalCode"`
 			City       string `json:"city"`
@@ -201,6 +238,10 @@ func GetEbayAds(s EbaySearch) ([]Ad, error) {
 			}
 		}
 		if id == "" {
+			continue
+		}
+		if skip, category := excludedEbayCategory(s.Term, it.Categories); skip {
+			log.Debug().Str("term", s.Term).Str("id", id).Str("title", it.Title).Str("category", category).Msg("skipping ebay ad in excluded category")
 			continue
 		}
 

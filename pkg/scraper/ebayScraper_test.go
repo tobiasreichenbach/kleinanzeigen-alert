@@ -93,7 +93,10 @@ func TestGetEbayAds(t *testing.T) {
 				 "itemLocation":{"postalCode":"79098","city":"Freiburg","country":"DE"}},
 				{"itemId":"v1|389012345678|0","title":"SC Freiburg Schal",
 				 "price":{"value":"10.00","currency":"EUR"},"itemLocation":{"country":"DE"},
-				 "thumbnailImages":[{"imageUrl":"https://i.ebayimg.com/images/g/def/s-l1600.jpg"}]}
+				 "thumbnailImages":[{"imageUrl":"https://i.ebayimg.com/images/g/def/s-l1600.jpg"}]},
+				{"itemId":"v1|111111111111|0","title":"Topps Bundesliga 2025 SC Freiburg Grifo",
+				 "price":{"value":"1.50","currency":"EUR"},"itemLocation":{"country":"DE"},
+				 "categories":[{"categoryId":"261328","categoryName":"Sport-Sammelkarten Einzelkarten"},{"categoryId":"212","categoryName":"Sport-Sammelkarten"}]}
 			]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -139,5 +142,23 @@ func TestGetEbayAds(t *testing.T) {
 	ebayClientID = ""
 	if _, err := GetEbayAds(EbaySearch{Term: "x"}); err != ErrEbayNotConfigured {
 		t.Errorf("expected ErrEbayNotConfigured, got %v", err)
+	}
+}
+
+func TestExcludedEbayCategory(t *testing.T) {
+	cards := []ebayCategory{{CategoryID: "261328", CategoryName: "Einzelkarten"}, {CategoryID: "212", CategoryName: "Sport-Sammelkarten"}}
+	shirt := []ebayCategory{{CategoryID: "1", CategoryName: "Fußball-Fanartikel"}}
+
+	if skip, _ := excludedEbayCategory("sc freiburg", cards); !skip {
+		t.Error("trading cards should be skipped")
+	}
+	if skip, _ := excludedEbayCategory("sc freiburg", shirt); skip {
+		t.Error("other categories must be kept")
+	}
+	if skip, _ := excludedEbayCategory("sc freiburg", nil); skip {
+		t.Error("items without categories must be kept")
+	}
+	if skip, _ := excludedEbayCategory("Topps SC Freiburg", cards); skip {
+		t.Error("card searches must not be filtered")
 	}
 }
