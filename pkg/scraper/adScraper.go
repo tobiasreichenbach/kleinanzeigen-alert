@@ -26,6 +26,7 @@ type Ad struct {
 	Price    string
 	Location string
 	ID       string
+	ImageURL string // optional, sent as photo when set
 }
 
 // searchResult mirrors the relevant parts of the JSON document kleinanzeigen

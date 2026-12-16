@@ -87,9 +87,11 @@ func TestGetEbayAds(t *testing.T) {
 			fmt.Fprint(w, `{"total":2,"itemSummaries":[
 				{"itemId":"v1|307335036768|0","legacyItemId":"307335036768","title":"SC Freiburg Trikot",
 				 "price":{"value":"49.90","currency":"EUR"},"itemWebUrl":"https://www.ebay.de/itm/307335036768?hash=x",
+				 "image":{"imageUrl":"https://i.ebayimg.com/images/g/abc/s-l225.jpg"},
 				 "itemLocation":{"postalCode":"79098","city":"Freiburg","country":"DE"}},
 				{"itemId":"v1|389012345678|0","title":"SC Freiburg Schal",
-				 "price":{"value":"10.00","currency":"EUR"},"itemLocation":{"country":"DE"}}
+				 "price":{"value":"10.00","currency":"EUR"},"itemLocation":{"country":"DE"},
+				 "thumbnailImages":[{"imageUrl":"https://i.ebayimg.com/images/g/def/s-l1600.jpg"}]}
 			]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -112,10 +114,12 @@ func TestGetEbayAds(t *testing.T) {
 		}
 		a, b := ads[0], ads[1]
 		if a.ID != "307335036768" || a.Title != "SC Freiburg Trikot" || a.Price != "49,90 €" ||
-			a.Link != "https://www.ebay.de/itm/307335036768" || a.Location != "79098 Freiburg" {
+			a.Link != "https://www.ebay.de/itm/307335036768" || a.Location != "79098 Freiburg" ||
+			a.ImageURL != "https://i.ebayimg.com/images/g/abc/s-l500.jpg" {
 			t.Errorf("unexpected first ad %+v", a)
 		}
-		if b.ID != "389012345678" || b.Location != "DE" || b.Link != "https://www.ebay.de/itm/389012345678" {
+		if b.ID != "389012345678" || b.Location != "DE" || b.Link != "https://www.ebay.de/itm/389012345678" ||
+			b.ImageURL != "https://i.ebayimg.com/images/g/def/s-l500.jpg" {
 			t.Errorf("unexpected second ad %+v", b)
 		}
 	}

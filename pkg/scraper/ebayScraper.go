@@ -124,13 +124,22 @@ type ebayPrice struct {
 	Currency string `json:"currency"`
 }
 
+type ebayImage struct {
+	ImageURL string `json:"imageUrl"`
+}
+
+// ebayImageSizeRe matches the size part of eBay image links, e.g. "/s-l225.jpg"
+var ebayImageSizeRe = regexp.MustCompile(`/s-l\d+\.`)
+
 type ebaySearchResponse struct {
 	ItemSummaries []struct {
-		ItemID       string     `json:"itemId"`
-		LegacyItemID string     `json:"legacyItemId"`
-		Title        string     `json:"title"`
-		ItemWebURL   string     `json:"itemWebUrl"`
-		Price        *ebayPrice `json:"price"`
+		ItemID       string      `json:"itemId"`
+		LegacyItemID string      `json:"legacyItemId"`
+		Title        string      `json:"title"`
+		ItemWebURL   string      `json:"itemWebUrl"`
+		Price        *ebayPrice  `json:"price"`
+		Image        *ebayImage  `json:"image"`
+		Thumbnails   []ebayImage `json:"thumbnailImages"`
 		ItemLocation struct {
 			PostalCode string `json:"postalCode"`
 			City       string `json:"city"`
@@ -201,6 +210,7 @@ func GetEbayAds(s EbaySearch) ([]Ad, error) {
 			Title:    it.Title,
 			Link:     link,
 			Price:    formatEbayPrice(it.Price),
+			ImageURL: ebayImageURL(it.Image, it.Thumbnails),
 			Location: strings.TrimSpace(it.ItemLocation.PostalCode + " " + it.ItemLocation.City),
 		})
 		if ads[len(ads)-1].Location == "" {
@@ -210,6 +220,17 @@ func GetEbayAds(s EbaySearch) ([]Ad, error) {
 
 	log.Debug().Str("term", s.Term).Int("number_of_ads", len(ads)).Msg("fetched ebay ads")
 	return ads, nil
+}
+
+// ebayImageURL picks the main picture in a size that suits Telegram (500px)
+func ebayImageURL(image *ebayImage, thumbnails []ebayImage) string {
+	url := ""
+	if image != nil && image.ImageURL != "" {
+		url = image.ImageURL
+	} else if len(thumbnails) > 0 {
+		url = thumbnails[0].ImageURL
+	}
+	return ebayImageSizeRe.ReplaceAllString(url, "/s-l500.")
 }
 
 // formatEbayPrice turns {"value":"1234.50","currency":"EUR"} into "1234,50 €"

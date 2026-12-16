@@ -207,7 +207,12 @@ func (b *Bot) SendAds(chatID int64, ads []scraper.Ad, q model.Query) error {
 		}
 		term = platformName(q) + ": " + term
 
-		err := b.sendMsg(formatAd(ad, term, int(q.ID)), formatAdRaw(ad, term, int(q.ID)), chatID)
+		var err error
+		if ad.ImageURL != "" {
+			err = b.sendPhoto(chatID, ad.ImageURL, formatAd(ad, term, int(q.ID)), formatAdRaw(ad, term, int(q.ID)))
+		} else {
+			err = b.sendMsg(formatAd(ad, term, int(q.ID)), formatAdRaw(ad, term, int(q.ID)), chatID)
+		}
 		if err != nil {
 			return err
 		}
@@ -217,6 +222,20 @@ func (b *Bot) SendAds(chatID int64, ads []scraper.Ad, q model.Query) error {
 
 func (b *Bot) SendMsg(chatID int64, msg string) error {
 	return b.sendMsg(msg, msg, chatID)
+}
+
+// sendPhoto sends a picture by URL with the message as caption. If Telegram
+// cannot load the picture, the message is sent as text instead.
+func (b *Bot) sendPhoto(chatID int64, photoURL string, caption string, raw string) error {
+	photo := tgbotapi.NewPhotoShare(chatID, photoURL)
+	photo.Caption = caption
+	photo.ParseMode = tgbotapi.ModeHTML
+
+	if _, err := b.internalBot.Send(photo); err != nil {
+		log.Debug().Err(err).Str("photo", photoURL).Msg("could not send photo, sending text instead")
+		return b.sendMsg(caption, raw, chatID)
+	}
+	return nil
 }
 
 func (b *Bot) sendQueries(chatID int64, queries []model.Query) {
