@@ -28,7 +28,9 @@ var (
 const (
 	ebayMarketplace = "EBAY_DE"
 	ebayScope       = "https://api.ebay.com/oauth/api_scope"
-	ebayPageSize    = 50
+	// one call costs the same for any page size, a big page also catches
+	// listings that show up in the search index late
+	ebayPageSize = 200
 )
 
 // ErrEbayNotConfigured is returned when EBAY_CLIENT_ID / EBAY_CLIENT_SECRET are missing
@@ -85,7 +87,8 @@ func CheckEbayUrl(untrimmed string) bool {
 
 // searchParams builds the query parameters of the Browse API search call
 func (s EbaySearch) searchParams() neturl.Values {
-	filters := []string{}
+	// without this filter the API leaves out most auctions
+	filters := []string{"buyingOptions:{AUCTION|FIXED_PRICE}"}
 
 	if s.MaxPrice != nil || s.MinPrice != nil {
 		min, max := "", ""
@@ -138,6 +141,7 @@ type ebaySearchResponse struct {
 		Title        string      `json:"title"`
 		ItemWebURL   string      `json:"itemWebUrl"`
 		Price        *ebayPrice  `json:"price"`
+		Created      time.Time   `json:"itemCreationDate"`
 		Image        *ebayImage  `json:"image"`
 		Thumbnails   []ebayImage `json:"thumbnailImages"`
 		ItemLocation struct {
@@ -211,6 +215,7 @@ func GetEbayAds(s EbaySearch) ([]Ad, error) {
 			Link:     link,
 			Price:    formatEbayPrice(it.Price),
 			ImageURL: ebayImageURL(it.Image, it.Thumbnails),
+			Listed:   it.Created,
 			Location: strings.TrimSpace(it.ItemLocation.PostalCode + " " + it.ItemLocation.City),
 		})
 		if ads[len(ads)-1].Location == "" {

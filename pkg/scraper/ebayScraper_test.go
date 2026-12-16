@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func intPtr(i int) *int { return &i }
@@ -14,18 +15,18 @@ func TestSearchParams(t *testing.T) {
 	if p.Get("q") != "rennrad carbon" || p.Get("sort") != "newlyListed" {
 		t.Errorf("unexpected params %v", p)
 	}
-	want := "price:[100..500],priceCurrency:EUR,deliveryOptions:{SELLER_ARRANGED_LOCAL_PICKUP},pickupCountry:DE,pickupPostalCode:79098,pickupRadius:30,pickupRadiusUnit:km"
+	want := "buyingOptions:{AUCTION|FIXED_PRICE},price:[100..500],priceCurrency:EUR,deliveryOptions:{SELLER_ARRANGED_LOCAL_PICKUP},pickupCountry:DE,pickupPostalCode:79098,pickupRadius:30,pickupRadiusUnit:km"
 	if p.Get("filter") != want {
 		t.Errorf("filter\n got %s\nwant %s", p.Get("filter"), want)
 	}
 
 	p = EbaySearch{Term: "x", MaxPrice: intPtr(50)}.searchParams()
-	if p.Get("filter") != "price:[..50],priceCurrency:EUR,itemLocationCountry:DE" {
+	if p.Get("filter") != "buyingOptions:{AUCTION|FIXED_PRICE},price:[..50],priceCurrency:EUR,itemLocationCountry:DE" {
 		t.Errorf("unexpected filter %s", p.Get("filter"))
 	}
 
 	p = EbaySearch{Term: "x"}.searchParams()
-	if p.Get("filter") != "itemLocationCountry:DE" {
+	if p.Get("filter") != "buyingOptions:{AUCTION|FIXED_PRICE},itemLocationCountry:DE" {
 		t.Errorf("unexpected filter %s", p.Get("filter"))
 	}
 }
@@ -88,6 +89,7 @@ func TestGetEbayAds(t *testing.T) {
 				{"itemId":"v1|307335036768|0","legacyItemId":"307335036768","title":"SC Freiburg Trikot",
 				 "price":{"value":"49.90","currency":"EUR"},"itemWebUrl":"https://www.ebay.de/itm/307335036768?hash=x",
 				 "image":{"imageUrl":"https://i.ebayimg.com/images/g/abc/s-l225.jpg"},
+				 "itemCreationDate":"2026-12-16T13:37:40.000Z",
 				 "itemLocation":{"postalCode":"79098","city":"Freiburg","country":"DE"}},
 				{"itemId":"v1|389012345678|0","title":"SC Freiburg Schal",
 				 "price":{"value":"10.00","currency":"EUR"},"itemLocation":{"country":"DE"},
@@ -115,7 +117,8 @@ func TestGetEbayAds(t *testing.T) {
 		a, b := ads[0], ads[1]
 		if a.ID != "307335036768" || a.Title != "SC Freiburg Trikot" || a.Price != "49,90 €" ||
 			a.Link != "https://www.ebay.de/itm/307335036768" || a.Location != "79098 Freiburg" ||
-			a.ImageURL != "https://i.ebayimg.com/images/g/abc/s-l500.jpg" {
+			a.ImageURL != "https://i.ebayimg.com/images/g/abc/s-l500.jpg" ||
+			a.Listed.Format(time.RFC3339) != "2026-12-16T13:37:40Z" {
 			t.Errorf("unexpected first ad %+v", a)
 		}
 		if b.ID != "389012345678" || b.Location != "DE" || b.Link != "https://www.ebay.de/itm/389012345678" ||

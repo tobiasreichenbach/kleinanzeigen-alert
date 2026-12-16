@@ -26,7 +26,8 @@ type Ad struct {
 	Price    string
 	Location string
 	ID       string
-	ImageURL string // optional, sent as photo when set
+	ImageURL string    // optional, sent as photo when set
+	Listed   time.Time // when the ad was listed, zero if unknown
 }
 
 // searchResult mirrors the relevant parts of the JSON document kleinanzeigen

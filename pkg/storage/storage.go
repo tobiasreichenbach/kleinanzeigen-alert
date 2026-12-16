@@ -295,7 +295,20 @@ func (s *Storage) GetLatest(id uint) ([]scraper.Ad, error) {
 	diff := s.findDiff(latest, q.ID)
 
 	s.storeLatestAds(diff, q.ID)
-	return diff, nil
+	return onlyListedSince(diff, q.CreatedAt), nil
+}
+
+// onlyListedSince drops ads listed before the query existed. eBay's search can
+// return older listings that were not on the result page before (e.g. when the
+// filters change), those are stored as seen but not sent.
+func onlyListedSince(ads []scraper.Ad, since time.Time) []scraper.Ad {
+	result := make([]scraper.Ad, 0, len(ads))
+	for _, ad := range ads {
+		if ad.Listed.IsZero() || !ad.Listed.Before(since) {
+			result = append(result, ad)
+		}
+	}
+	return result
 }
 
 // ebayDue reports whether an eBay search should be fetched now. The interval grows
