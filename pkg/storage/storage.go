@@ -2,9 +2,11 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -20,11 +22,22 @@ import (
 // Storage is the main storage medium
 type Storage struct {
 	db *gorm.DB
+
+	ebayMu        sync.Mutex
+	ebayLastFetch map[uint]time.Time
 }
+
+// ebayDailyBudget is how many Browse API calls the polling may use per day.
+// eBay grants 5000, the rest is left for new searches and retries.
+const ebayDailyBudget = 4500
+
+// ebayMinInterval is the shortest pause between two fetches of one eBay search
+const ebayMinInterval = 45 * time.Second
 
 // NewStorage creates a new Storage
 func NewStorage() *Storage {
 	s := new(Storage)
+	s.ebayLastFetch = map[uint]time.Time{}
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
 		dbPath = "/tmp/alert.db"
@@ -122,11 +135,9 @@ func (s *Storage) AddNewEbayQuery(term string, location string, radius int, pric
 	}
 
 	query := model.Query{ChatID: chatID, Term: term, Radius: radius, CityName: cityName, MaxPrice: price, MinPrice: minPrice, Platform: model.PlatformEbay}
-	link := scraper.EbaySearchLink(term, zip, radius, price, minPrice)
-
-	latestAds, err := scraper.GetEbayAds(link)
+	latestAds, err := scraper.GetEbayAds(scraper.EbaySearch{Term: term, Zip: zip, Radius: radius, MaxPrice: price, MinPrice: minPrice})
 	if err != nil {
-		return nil, errors.New("could not get latest ads")
+		return nil, fmt.Errorf("could not get latest ads: %w", err)
 	}
 
 	return s.createWithAds(&query, latestAds)
@@ -144,14 +155,19 @@ func (s *Storage) AddNewQueryViaLink(link string, chatID int64) (*model.Query, e
 		query = model.Query{ChatID: chatID, CustomLink: &link}
 		latestAds, err = scraper.GetAds(1, "", 0, 0, nil, nil, &link)
 	case link != "" && scraper.CheckEbayUrl(link):
+		var search scraper.EbaySearch
+		search, err = scraper.ParseEbayLink(link)
+		if err != nil {
+			return nil, err
+		}
 		query = model.Query{ChatID: chatID, CustomLink: &link, Platform: model.PlatformEbay}
-		latestAds, err = scraper.GetEbayAds(link)
+		latestAds, err = scraper.GetEbayAds(search)
 	default:
 		return nil, errors.New("invalid link")
 	}
 
 	if err != nil {
-		return nil, errors.New("could not get latest ads")
+		return nil, fmt.Errorf("could not get latest ads: %w", err)
 	}
 
 	return s.createWithAds(&query, latestAds)
@@ -256,11 +272,18 @@ func (s *Storage) GetLatest(id uint) ([]scraper.Ad, error) {
 	var latest []scraper.Ad
 	var err error
 	if q.IsEbay() {
-		link := scraper.EbaySearchLink(q.Term, ebayZip(q), q.Radius, q.MaxPrice, q.MinPrice)
-		if q.CustomLink != nil {
-			link = *q.CustomLink
+		// without credentials eBay searches are paused, not failed (failed ones get deleted)
+		if !scraper.EbayConfigured() || !s.ebayDue(q.ID) {
+			return []scraper.Ad{}, nil
 		}
-		latest, err = scraper.GetEbayAds(link)
+
+		search := scraper.EbaySearch{Term: q.Term, Zip: ebayZip(q), Radius: q.Radius, MaxPrice: q.MaxPrice, MinPrice: q.MinPrice}
+		if q.CustomLink != nil {
+			search, err = scraper.ParseEbayLink(*q.CustomLink)
+		}
+		if err == nil {
+			latest, err = scraper.GetEbayAds(search)
+		}
 	} else {
 		latest, err = scraper.GetAds(1, q.Term, q.City, q.Radius, q.MaxPrice, q.MinPrice, q.CustomLink)
 	}
@@ -273,6 +296,28 @@ func (s *Storage) GetLatest(id uint) ([]scraper.Ad, error) {
 
 	s.storeLatestAds(diff, q.ID)
 	return diff, nil
+}
+
+// ebayDue reports whether an eBay search should be fetched now. The interval grows
+// with the number of eBay searches so all of them together stay within the
+// daily API budget, e.g. 3 searches: every 58s, 10 searches: every 3.2 min.
+func (s *Storage) ebayDue(id uint) bool {
+	var count int
+	s.db.Model(&model.Query{}).Where("platform = ?", model.PlatformEbay).Count(&count)
+
+	interval := time.Duration(count) * 24 * time.Hour / ebayDailyBudget
+	if interval < ebayMinInterval {
+		interval = ebayMinInterval
+	}
+
+	s.ebayMu.Lock()
+	defer s.ebayMu.Unlock()
+
+	if last, ok := s.ebayLastFetch[id]; ok && time.Since(last) < interval {
+		return false
+	}
+	s.ebayLastFetch[id] = time.Now()
+	return true
 }
 
 // ebayZip returns the postal code of an eBay query, empty for all of Germany

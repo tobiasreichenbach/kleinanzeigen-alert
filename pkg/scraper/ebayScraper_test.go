@@ -1,66 +1,49 @@
 package scraper
 
 import (
-	"strings"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
-// fixture modelled on the ebay.de search markup (su-item-card, December 2026)
-const ebayFixture = `<html><body><div class="srp-river-results"><ul class="srp-results srp-list">
-<li class="su-item-card s-item-card" data-viewport="x" data-listingid="2500219655424533"><div class="su-card-container">
-<a class="su-link su-item-card__title" href="https://ebay.com/itm/123456"><span class="su-styled-text default clamped">Shop on eBay</span></a>
-<span class="su-styled-text primary bold medium su-item-card__price">$20.00</span></div></li>
-<li class="su-item-card s-item-card" id="item1" data-listingid="307335036768" data-item-pos="1"><div class="su-card-container">
-<a class="image-treatment" href="https://www.ebay.de/itm/307335036768?_skw=fahrrad&amp;hash=abc"><img src="x"></a>
-<div class="su-item-card__header"><a class="su-link su-item-card__title" href="https://www.ebay.de/itm/307335036768?_skw=fahrrad"><span class="su-styled-text default clamped"><!--F#f_0-->MANKIND Justice BMX &amp; Shadow<!--F/--></span></a></div>
-<div class="su-item-card__subtitle"><span class="su-styled-text secondary small clamped">Gebraucht · Privat</span></div>
-<div class="su-item-card__price-container"><span class="su-styled-text primary bold medium su-item-card__price">EUR 888,00</span></div>
-<div class="su-card-container__attributes"><div class="su-card-container__attributes__primary"><span class="su-styled-text primary default">oder Preisvorschlag</span><span class="su-styled-text positive default">Vor 10 Min. eingestellt</span></div></div>
-</div></li>
-<li class="su-item-card s-item-card" id="item2" data-listingid="389012345678" data-item-pos="2"><div class="su-card-container">
-<a class="su-link su-item-card__title" href="https://www.ebay.de/itm/prophete-rad/389012345678?x=1"><span class="su-styled-text default clamped">Prophete Damenrad</span></a>
-<span class="su-styled-text primary bold medium su-item-card__price">EUR 120,00</span>
-<div class="su-card-container__attributes__primary"><span class="su-styled-text primary default">Kostenlose Abholung: 20 km von 50667</span></div>
-</div></li>
-</ul></div></body></html>`
+func intPtr(i int) *int { return &i }
 
-func TestParseEbayResults(t *testing.T) {
-	ads, err := parseEbayResults(ebayFixture)
+func TestSearchParams(t *testing.T) {
+	p := EbaySearch{Term: "rennrad carbon", Zip: "79098", Radius: 30, MaxPrice: intPtr(500), MinPrice: intPtr(100)}.searchParams()
+	if p.Get("q") != "rennrad carbon" || p.Get("sort") != "newlyListed" {
+		t.Errorf("unexpected params %v", p)
+	}
+	want := "price:[100..500],priceCurrency:EUR,deliveryOptions:{SELLER_ARRANGED_LOCAL_PICKUP},pickupCountry:DE,pickupPostalCode:79098,pickupRadius:30,pickupRadiusUnit:km"
+	if p.Get("filter") != want {
+		t.Errorf("filter\n got %s\nwant %s", p.Get("filter"), want)
+	}
+
+	p = EbaySearch{Term: "x", MaxPrice: intPtr(50)}.searchParams()
+	if p.Get("filter") != "price:[..50],priceCurrency:EUR,itemLocationCountry:DE" {
+		t.Errorf("unexpected filter %s", p.Get("filter"))
+	}
+
+	p = EbaySearch{Term: "x"}.searchParams()
+	if p.Get("filter") != "itemLocationCountry:DE" {
+		t.Errorf("unexpected filter %s", p.Get("filter"))
+	}
+}
+
+func TestParseEbayLink(t *testing.T) {
+	s, err := ParseEbayLink("https://www.ebay.de/sch/i.html?_nkw=sc+freiburg&_udlo=10&_udhi=99.50&_stpos=79098&_sadis=25&_sop=10")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ads) != 2 {
-		t.Fatalf("expected 2 ads, got %d: %+v", len(ads), ads)
+	if s.Term != "sc freiburg" || *s.MinPrice != 10 || *s.MaxPrice != 99 || s.Zip != "79098" || s.Radius != 25 {
+		t.Errorf("unexpected search %+v", s)
 	}
 
-	a := ads[0]
-	if a.ID != "307335036768" || a.Title != "MANKIND Justice BMX & Shadow" || a.Price != "EUR 888,00" ||
-		a.Link != "https://www.ebay.de/itm/307335036768" || a.Location != "eBay" {
-		t.Errorf("unexpected first ad: %+v", a)
+	if _, err := ParseEbayLink("https://www.ebay.de/sch/i.html?_sop=10"); err == nil {
+		t.Error("expected error without search term")
 	}
-
-	b := ads[1]
-	if b.ID != "389012345678" || b.Title != "Prophete Damenrad" || b.Location != "Kostenlose Abholung: 20 km von 50667" {
-		t.Errorf("unexpected second ad: %+v", b)
-	}
-}
-
-func TestParseEbayResultsBrokenPage(t *testing.T) {
-	if _, err := parseEbayResults("<html>Error Page</html>"); err == nil {
-		t.Error("expected error for page without results")
-	}
-}
-
-func TestEbaySearchLink(t *testing.T) {
-	max, min := 500, 100
-	l := EbaySearchLink("rennrad carbon", "50667", 20, &max, &min)
-	for _, want := range []string{"_nkw=rennrad+carbon", "_sop=10", "_stpos=50667", "_sadis=20", "_udhi=500", "_udlo=100"} {
-		if !strings.Contains(l, want) {
-			t.Errorf("%s missing in %s", want, l)
-		}
-	}
-	if strings.Contains(EbaySearchLink("x", "", 20, nil, nil), "_stpos") {
-		t.Error("no location expected without zip")
+	if _, err := ParseEbayLink("https://www.kleinanzeigen.de/s-fahrrad/k0"); err == nil {
+		t.Error("expected error for non-ebay link")
 	}
 }
 
@@ -77,7 +60,77 @@ func TestCheckEbayUrl(t *testing.T) {
 			t.Errorf("CheckEbayUrl(%q) = %v, want %v", in, got, want)
 		}
 	}
-	if !strings.Contains(ebayNewestFirst("https://www.ebay.de/sch/i.html?_nkw=x&_sop=12"), "_sop=10") {
-		t.Error("custom link should be sorted by newest")
+}
+
+func TestGetEbayAds(t *testing.T) {
+	tokenCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/identity/v1/oauth2/token":
+			tokenCalls++
+			user, pass, ok := r.BasicAuth()
+			r.ParseForm()
+			if !ok || user != "id" || pass != "secret" || r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("scope") != ebayScope {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":7200,"token_type":"Application Access Token"}`)
+		case "/buy/browse/v1/item_summary/search":
+			if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("X-EBAY-C-MARKETPLACE-ID") != "EBAY_DE" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Query().Get("q") != "sc freiburg" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, `{"total":2,"itemSummaries":[
+				{"itemId":"v1|307335036768|0","legacyItemId":"307335036768","title":"SC Freiburg Trikot",
+				 "price":{"value":"49.90","currency":"EUR"},"itemWebUrl":"https://www.ebay.de/itm/307335036768?hash=x",
+				 "itemLocation":{"postalCode":"79098","city":"Freiburg","country":"DE"}},
+				{"itemId":"v1|389012345678|0","title":"SC Freiburg Schal",
+				 "price":{"value":"10.00","currency":"EUR"},"itemLocation":{"country":"DE"}}
+			]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase, oldID, oldSecret := ebayAPIBase, ebayClientID, ebayClientSecret
+	ebayAPIBase, ebayClientID, ebayClientSecret = srv.URL, "id", "secret"
+	ebayTokens = &ebayTokenCache{}
+	defer func() { ebayAPIBase, ebayClientID, ebayClientSecret = oldBase, oldID, oldSecret }()
+
+	for i := 0; i < 2; i++ {
+		ads, err := GetEbayAds(EbaySearch{Term: "sc freiburg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ads) != 2 {
+			t.Fatalf("expected 2 ads, got %+v", ads)
+		}
+		a, b := ads[0], ads[1]
+		if a.ID != "307335036768" || a.Title != "SC Freiburg Trikot" || a.Price != "49,90 €" ||
+			a.Link != "https://www.ebay.de/itm/307335036768" || a.Location != "79098 Freiburg" {
+			t.Errorf("unexpected first ad %+v", a)
+		}
+		if b.ID != "389012345678" || b.Location != "DE" || b.Link != "https://www.ebay.de/itm/389012345678" {
+			t.Errorf("unexpected second ad %+v", b)
+		}
+	}
+	if tokenCalls != 1 {
+		t.Errorf("token should be cached, got %d token calls", tokenCalls)
+	}
+
+	ebayClientSecret = "wrong"
+	ebayTokens = &ebayTokenCache{}
+	if _, err := GetEbayAds(EbaySearch{Term: "sc freiburg"}); err == nil {
+		t.Error("expected error with wrong credentials")
+	}
+
+	ebayClientID = ""
+	if _, err := GetEbayAds(EbaySearch{Term: "x"}); err != ErrEbayNotConfigured {
+		t.Errorf("expected ErrEbayNotConfigured, got %v", err)
 	}
 }

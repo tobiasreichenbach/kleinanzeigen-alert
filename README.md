@@ -15,9 +15,10 @@ Run with docker-compose:
     nano docker-compose.yaml //replace mytoken with your obtained token
     docker-compose up
 ```
-eBay search pages are loaded in a headless Chrome ([browserless](https://github.com/browserless/browserless), started by docker-compose) because eBay often blocks plain HTTP requests.
-Change `myBrowserToken` in `docker-compose.yaml` (it appears twice). Without `BROWSER_WS_URL` eBay is fetched with plain HTTP.
-Note: browserless is licensed under SSPL, which is free for non-commercial use.
+For eBay searches the bot uses the official [eBay Browse API](https://developer.ebay.com/api-docs/buy/browse/overview.html).
+Create an account at developer.ebay.com, generate a production keyset and set `EBAY_CLIENT_ID` (App ID) and `EBAY_CLIENT_SECRET` (Cert ID) in `.env`.
+Without them `/ebay` is disabled, Kleinanzeigen works as before.
+The API allows 5000 calls per day, so eBay searches are polled less often the more of them exist (3 searches: about every minute, 10: about every 3 minutes).
 
 with go on your system (Go 1.25+):
 
@@ -40,7 +41,7 @@ To search all of Germany use `Deutschland` as city, e.g. `/add bicycle, Deutschl
 ### Add eBay search
 write `/ebay {search term}, {zip code or Deutschland}, {radius}, {optional max price}?, {optional min price}?`
 e.g. `/ebay bicycle, 50667, 20`
-Searches ebay.de (newest listings first). eBay only accepts postal codes as location, not city names.
+Searches ebay.de (newest listings first). eBay only accepts postal codes as location, not city names. With a postal code and radius only items with local pickup are found (API limitation).
 
 ### Search lists of everything
 write `/list`
@@ -54,7 +55,7 @@ You get the ID from the list command. This will delete the search and you will n
 
 ### Add Custom Link
 write `/link {Link}`
-You can also provide a custom link for the bot to scrape. This link is validated to be something like `https://www.kleinanzeigen.de/s-XXXX` or an eBay search link like `https://www.ebay.de/sch/i.html?_nkw=XXXX` (eBay links are always sorted by newest listings).
+You can also provide a custom link for the bot to scrape. This link is validated to be something like `https://www.kleinanzeigen.de/s-XXXX` or an eBay search link like `https://www.ebay.de/sch/i.html?_nkw=XXXX` (search term, price range, postal code and radius are taken from the eBay link, other filters are ignored).
 
 
 ## Author

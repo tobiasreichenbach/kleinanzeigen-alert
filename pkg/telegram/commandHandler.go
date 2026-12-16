@@ -105,19 +105,19 @@ func (b *Bot) Start() {
 				go func() {
 					msg := "success"
 					chatID := update.Message.Chat.ID
-					args := update.Message.CommandArguments()
-					if strings.TrimSpace(args) != "" {
-						b.sendMsgRaw("eBay-Suche wird angelegt, das kann bis zu einer Minute dauern …", chatID)
-					}
+					q, err := getQueryFromArgs(update.Message.CommandArguments(), chatID, b.storage.AddNewEbayQuery)
 
-					q, err := getQueryFromArgs(args, chatID, b.storage.AddNewEbayQuery)
-
-					if err != nil && !errors.Is(err, errInvalidArgs) && !errors.Is(err, storage.ErrInvalidLocation) {
-						msg = "eBay-Anzeigen konnten nicht geladen werden. eBay blockiert den Bot eventuell gerade, versuche es später noch einmal."
+					if errors.Is(err, scraper.ErrEbayNotConfigured) {
+						msg = "eBay ist für diesen Bot nicht eingerichtet (EBAY_CLIENT_ID / EBAY_CLIENT_SECRET fehlen)."
+					} else if err != nil && !errors.Is(err, errInvalidArgs) && !errors.Is(err, storage.ErrInvalidLocation) {
+						msg = "eBay-Anzeigen konnten nicht geladen werden, versuche es später noch einmal."
 					} else if err != nil {
 						msg = "Um eine eBay-Suche hinzuzufügen schreibe <code>/ebay {Suchbegriff}, {PLZ oder Deutschland}, {Radius}, {Max Preis ohne \"€\", \",\",\".\"}?, {Min Preis ohne \"€\", \",\",\".\"}?</code>"
 					} else {
-						msg = fmt.Sprintf("eBay-Suche für <b>%s</b> in <b>%s</b> hinzugefügt. ID: <b>%d</b>", q.Term, q.CityName, q.ID)
+						msg = fmt.Sprintf("eBay-Suche für <b>%s</b> in <b>%s</b> hinzugefügt. ID: <b>%d</b>", html.EscapeString(q.Term), q.CityName, q.ID)
+						if q.CityName != "Deutschland" && q.Radius > 0 {
+							msg += "\nHinweis: Mit PLZ und Radius findet eBay nur Artikel, die abgeholt werden können."
+						}
 						log.Info().
 							Str("telegram_username", update.Message.Chat.UserName).
 							Str("term", q.Term).
@@ -126,14 +126,16 @@ func (b *Bot) Start() {
 							Msg("added new ebay query.")
 					}
 
-					b.sendMsgRaw(msg, update.Message.Chat.ID)
+					b.sendMsgRaw(msg, chatID)
 				}()
 			case "link":
 				go func() {
 					msg := "success"
 					q, err := b.storage.AddNewQueryViaLink(update.Message.CommandArguments(), update.Message.Chat.ID)
 
-					if err != nil {
+					if errors.Is(err, scraper.ErrEbayNotConfigured) {
+						msg = "eBay ist für diesen Bot nicht eingerichtet (EBAY_CLIENT_ID / EBAY_CLIENT_SECRET fehlen)."
+					} else if err != nil {
 						msg = "Um eine Suche via Link hinzuzufügen nutze <code>/link {link}</code> mit einem validen Kleinanzeigen- oder eBay-Suchlink"
 					} else {
 						msg = fmt.Sprintf("%s-Linksuche für <b>%s</b> hinzugefügt. ID: <b>%d</b>", platformName(*q), html.EscapeString(*q.CustomLink), q.ID)

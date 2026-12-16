@@ -1,54 +1,77 @@
 package scraper
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io/ioutil"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
 )
 
-const ebaySearchURL = "https://www.ebay.de/sch/i.html"
-
+// eBay Browse API (https://developer.ebay.com/api-docs/buy/browse/overview.html).
+// Credentials come from an eBay developer account (production keyset).
 var (
-	ebayCommentRe  = regexp.MustCompile(`(?s)<!--.*?-->`)
-	ebayItemStart  = regexp.MustCompile(`<li[^>]*\bdata-listingid="`)
-	ebayItemLinkRe = regexp.MustCompile(`https://www\.ebay\.de/itm/(?:[^"/?]+/)?(\d{9,})`)
-	ebayTitleRe    = regexp.MustCompile(`(?s)class="[^"]*(?:su-item-card__title|s-item__title|s-card__title)[^"]*"[^>]*>(.*?)</(?:a|div|h3)>`)
-	ebayPriceRe    = regexp.MustCompile(`(?s)class="[^"]*(?:su-item-card__price|s-item__price|s-card__price)[^"]*"[^>]*>(.*?)</span>`)
-	ebayLocationRe = regexp.MustCompile(`(?s)class="[^"]*s-item__location[^"]*"[^>]*>(.*?)</span>`)
-	ebaySpanTextRe = regexp.MustCompile(`(?s)<span[^>]*>([^<]*)</span>`)
-	ebayTagRe      = regexp.MustCompile(`<[^>]+>`)
-	ebaySpaceRe    = regexp.MustCompile(`\s+`)
+	ebayAPIBase      = "https://api.ebay.com"
+	ebayClientID     = strings.TrimSpace(os.Getenv("EBAY_CLIENT_ID"))
+	ebayClientSecret = strings.TrimSpace(os.Getenv("EBAY_CLIENT_SECRET"))
 )
 
-// EbaySearchLink builds the eBay search link for a query, newest listings first.
-// zip and radius are optional (empty zip searches all of Germany).
-func EbaySearchLink(term string, zip string, radius int, maxPrice *int, minPrice *int) string {
-	v := neturl.Values{}
-	v.Set("_nkw", strings.TrimSpace(term))
-	v.Set("_sop", "10") // newly listed first
-	v.Set("_ipg", "60")
-	if zip != "" {
-		v.Set("_stpos", zip)
-		if radius > 0 {
-			v.Set("_sadis", strconv.Itoa(radius))
-		}
+const (
+	ebayMarketplace = "EBAY_DE"
+	ebayScope       = "https://api.ebay.com/oauth/api_scope"
+	ebayPageSize    = 50
+)
+
+// ErrEbayNotConfigured is returned when EBAY_CLIENT_ID / EBAY_CLIENT_SECRET are missing
+var ErrEbayNotConfigured = errors.New("ebay api credentials missing (EBAY_CLIENT_ID, EBAY_CLIENT_SECRET)")
+
+// EbayConfigured reports whether eBay credentials are set
+func EbayConfigured() bool {
+	return ebayClientID != "" && ebayClientSecret != ""
+}
+
+// EbaySearch describes one eBay search
+type EbaySearch struct {
+	Term     string
+	Zip      string // German postal code, empty for all of Germany
+	Radius   int    // km around Zip, only items with local pickup
+	MaxPrice *int
+	MinPrice *int
+}
+
+// ParseEbayLink reads search term and filters from an ebay.de search link
+// (_nkw, _udlo, _udhi, _stpos, _sadis).
+func ParseEbayLink(link string) (EbaySearch, error) {
+	if !CheckEbayUrl(link) {
+		return EbaySearch{}, errors.New("no ebay.de search link")
 	}
-	if maxPrice != nil {
-		v.Set("_udhi", strconv.Itoa(*maxPrice))
+	u, _ := neturl.Parse(strings.TrimSpace(link))
+	q := u.Query()
+
+	s := EbaySearch{Term: strings.TrimSpace(q.Get("_nkw"))}
+	if s.Term == "" {
+		return s, errors.New("ebay link has no search term (_nkw)")
 	}
-	if minPrice != nil {
-		v.Set("_udlo", strconv.Itoa(*minPrice))
+	if v, err := strconv.Atoi(strings.Split(q.Get("_udhi"), ".")[0]); err == nil {
+		s.MaxPrice = &v
 	}
-	return ebaySearchURL + "?" + v.Encode()
+	if v, err := strconv.Atoi(strings.Split(q.Get("_udlo"), ".")[0]); err == nil {
+		s.MinPrice = &v
+	}
+	if zip := q.Get("_stpos"); regexp.MustCompile(`^\d{5}$`).MatchString(zip) {
+		s.Zip = zip
+		s.Radius, _ = strconv.Atoi(q.Get("_sadis"))
+	}
+	return s, nil
 }
 
 // CheckEbayUrl checks if a link is an eBay.de search link
@@ -60,146 +83,224 @@ func CheckEbayUrl(untrimmed string) bool {
 	return u.Scheme == "https" && (u.Host == "www.ebay.de" || u.Host == "ebay.de") && strings.HasPrefix(u.Path, "/sch/")
 }
 
-// ebayNewestFirst makes sure a custom eBay search link is sorted by newest listings,
-// otherwise new ads would rarely show up on the first page.
-func ebayNewestFirst(link string) string {
-	u, err := neturl.Parse(strings.TrimSpace(link))
-	if err != nil {
-		return link
+// searchParams builds the query parameters of the Browse API search call
+func (s EbaySearch) searchParams() neturl.Values {
+	filters := []string{}
+
+	if s.MaxPrice != nil || s.MinPrice != nil {
+		min, max := "", ""
+		if s.MinPrice != nil {
+			min = strconv.Itoa(*s.MinPrice)
+		}
+		if s.MaxPrice != nil {
+			max = strconv.Itoa(*s.MaxPrice)
+		}
+		filters = append(filters, fmt.Sprintf("price:[%s..%s]", min, max), "priceCurrency:EUR")
 	}
-	q := u.Query()
-	q.Set("_sop", "10")
-	u.RawQuery = q.Encode()
-	return u.String()
-}
 
-// GetEbayAds fetches the first result page of an eBay search. With BROWSER_WS_URL
-// set the page is loaded in a remote Chrome, otherwise with a plain HTTP request.
-func GetEbayAds(link string) ([]Ad, error) {
-	log.Debug().Bool("browser", useBrowser()).Msg("scraping ebay for ads")
-
-	link = ebayNewestFirst(link)
-
-	var page string
-	var err error
-	if useBrowser() {
-		page, err = fetchWithBrowser(link, "li[data-listingid], .srp-results")
+	if s.Zip != "" && s.Radius > 0 {
+		// the API only offers a radius for items that can be picked up
+		filters = append(filters,
+			"deliveryOptions:{SELLER_ARRANGED_LOCAL_PICKUP}",
+			"pickupCountry:DE",
+			"pickupPostalCode:"+s.Zip,
+			"pickupRadius:"+strconv.Itoa(s.Radius),
+			"pickupRadiusUnit:km",
+		)
 	} else {
-		page, err = fetchEbayHTTP(link)
+		filters = append(filters, "itemLocationCountry:DE")
 	}
+
+	v := neturl.Values{}
+	v.Set("q", s.Term)
+	v.Set("sort", "newlyListed")
+	v.Set("limit", strconv.Itoa(ebayPageSize))
+	v.Set("filter", strings.Join(filters, ","))
+	return v
+}
+
+type ebayPrice struct {
+	Value    string `json:"value"`
+	Currency string `json:"currency"`
+}
+
+type ebaySearchResponse struct {
+	ItemSummaries []struct {
+		ItemID       string     `json:"itemId"`
+		LegacyItemID string     `json:"legacyItemId"`
+		Title        string     `json:"title"`
+		ItemWebURL   string     `json:"itemWebUrl"`
+		Price        *ebayPrice `json:"price"`
+		ItemLocation struct {
+			PostalCode string `json:"postalCode"`
+			City       string `json:"city"`
+			Country    string `json:"country"`
+		} `json:"itemLocation"`
+	} `json:"itemSummaries"`
+}
+
+// GetEbayAds returns the newest listings for an eBay search
+func GetEbayAds(s EbaySearch) ([]Ad, error) {
+	if !EbayConfigured() {
+		return nil, ErrEbayNotConfigured
+	}
+
+	token, err := ebayTokens.get()
 	if err != nil {
-		log.Error().Err(err).Bool("browser", useBrowser()).Msg("error while scraping ebay")
 		return nil, err
 	}
 
-	ads, err := parseEbayResults(page)
+	req, err := http.NewRequest(http.MethodGet, ebayAPIBase+"/buy/browse/v1/item_summary/search?"+s.searchParams().Encode(), nil)
 	if err != nil {
-		log.Error().Err(err).Msg("could not parse ebay search result, page format might have changed or request was blocked")
 		return nil, err
 	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-EBAY-C-MARKETPLACE-ID", ebayMarketplace)
+	req.Header.Set("Accept", "application/json")
 
-	log.Debug().Int("number_of_ads", len(ads)).Msg("scraped ebay ads")
-	return ads, nil
-}
-
-func fetchEbayHTTP(link string) (string, error) {
-	client := http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, link, nil)
+	body, status, err := doEbayRequest(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	setBrowserHeaders(req, false)
-
-	res, err := client.Do(req)
-	if err != nil {
-		return "", err
+	if status == http.StatusUnauthorized {
+		ebayTokens.invalidate()
 	}
-	defer res.Body.Close()
-
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected status %s", res.Status)
+	if status != http.StatusOK {
+		log.Error().Int("status", status).Str("body", truncate(body, 500)).Str("term", s.Term).Msg("ebay search failed")
+		return nil, fmt.Errorf("ebay search: status %d", status)
 	}
 
-	body, err := ioutil.ReadAll(res.Body)
-	if err != nil {
-		return "", err
+	var res ebaySearchResponse
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("ebay search: %w", err)
 	}
-	return string(body), nil
-}
 
-// parseEbayResults extracts the listings of an eBay search result page.
-func parseEbayResults(page string) ([]Ad, error) {
-	page = ebayCommentRe.ReplaceAllString(page, "")
-
-	starts := ebayItemStart.FindAllStringIndex(page, -1)
-	if len(starts) == 0 {
-		if strings.Contains(page, "srp-results") {
-			// valid page without any results
-			return []Ad{}, nil
+	ads := make([]Ad, 0, len(res.ItemSummaries))
+	for _, it := range res.ItemSummaries {
+		id := it.LegacyItemID
+		if id == "" {
+			// itemId looks like "v1|123456789012|0"
+			parts := strings.Split(it.ItemID, "|")
+			if len(parts) > 1 {
+				id = parts[1]
+			} else {
+				id = it.ItemID
+			}
 		}
-		return nil, errors.New("no result list found")
-	}
-
-	ads := make([]Ad, 0, len(starts))
-	seen := map[string]bool{}
-
-	for i, s := range starts {
-		end := len(page)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
-		}
-		item := page[s[0]:end]
-
-		// placeholder / ad cards don't link to an ebay.de item
-		m := ebayItemLinkRe.FindStringSubmatch(item)
-		if m == nil || seen[m[1]] {
+		if id == "" {
 			continue
 		}
-		id := m[1]
-		seen[id] = true
 
-		title := ebayText(ebayTitleRe, item)
-		title = strings.TrimPrefix(title, "Neues Angebot")
-		title = strings.TrimSpace(title)
-		if title == "" || title == "Shop on eBay" {
-			continue
+		link := it.ItemWebURL
+		if _, err := strconv.ParseInt(id, 10, 64); err == nil {
+			link = "https://www.ebay.de/itm/" + id
 		}
 
 		ads = append(ads, Ad{
 			ID:       id,
-			Title:    title,
-			Link:     "https://www.ebay.de/itm/" + id,
-			Price:    ebayText(ebayPriceRe, item),
-			Location: ebayLocation(item),
+			Title:    it.Title,
+			Link:     link,
+			Price:    formatEbayPrice(it.Price),
+			Location: strings.TrimSpace(it.ItemLocation.PostalCode + " " + it.ItemLocation.City),
 		})
+		if ads[len(ads)-1].Location == "" {
+			ads[len(ads)-1].Location = it.ItemLocation.Country
+		}
 	}
 
+	log.Debug().Str("term", s.Term).Int("number_of_ads", len(ads)).Msg("fetched ebay ads")
 	return ads, nil
 }
 
-func ebayLocation(item string) string {
-	if loc := ebayText(ebayLocationRe, item); loc != "" {
-		return loc
-	}
-	for _, m := range ebaySpanTextRe.FindAllStringSubmatch(item, -1) {
-		t := cleanText(m[1])
-		if strings.Contains(t, "Abholung") || strings.HasPrefix(t, "aus ") {
-			return t
-		}
-	}
-	return "eBay"
-}
-
-func ebayText(re *regexp.Regexp, s string) string {
-	m := re.FindStringSubmatch(s)
-	if m == nil {
+// formatEbayPrice turns {"value":"1234.50","currency":"EUR"} into "1234,50 €"
+func formatEbayPrice(p *ebayPrice) string {
+	if p == nil || p.Value == "" {
 		return ""
 	}
-	return cleanText(m[1])
+	value := strings.Replace(p.Value, ".", ",", 1)
+	if p.Currency == "EUR" || p.Currency == "" {
+		return value + " €"
+	}
+	return value + " " + p.Currency
 }
 
-func cleanText(s string) string {
-	s = ebayTagRe.ReplaceAllString(s, " ")
-	s = html.UnescapeString(s)
-	return strings.TrimSpace(ebaySpaceRe.ReplaceAllString(s, " "))
+// ebayTokenCache holds the application access token (valid about 2 hours)
+type ebayTokenCache struct {
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
+
+var ebayTokens = &ebayTokenCache{}
+
+func (c *ebayTokenCache) invalidate() {
+	c.mu.Lock()
+	c.token = ""
+	c.mu.Unlock()
+}
+
+func (c *ebayTokenCache) get() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.token != "" && time.Now().Before(c.expires) {
+		return c.token, nil
+	}
+
+	form := neturl.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("scope", ebayScope)
+
+	req, err := http.NewRequest(http.MethodPost, ebayAPIBase+"/identity/v1/oauth2/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(ebayClientID, ebayClientSecret)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	body, status, err := doEbayRequest(req)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		// the body only holds an error description, no credentials
+		log.Error().Int("status", status).Str("body", truncate(body, 300)).Msg("could not get ebay access token, check EBAY_CLIENT_ID / EBAY_CLIENT_SECRET")
+		return "", fmt.Errorf("ebay token: status %d", status)
+	}
+
+	var res struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil || res.AccessToken == "" {
+		return "", errors.New("ebay token: unexpected response")
+	}
+	if res.ExpiresIn <= 0 {
+		res.ExpiresIn = 3600
+	}
+
+	c.token = res.AccessToken
+	// renew a few minutes early
+	c.expires = time.Now().Add(time.Duration(res.ExpiresIn)*time.Second - 5*time.Minute)
+	log.Info().Int("expires_in", res.ExpiresIn).Msg("got new ebay access token")
+	return c.token, nil
+}
+
+func doEbayRequest(req *http.Request) ([]byte, int, error) {
+	client := http.Client{Timeout: 15 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer res.Body.Close()
+
+	body, err := ioutil.ReadAll(res.Body)
+	return body, res.StatusCode, err
+}
+
+func truncate(b []byte, n int) string {
+	if len(b) > n {
+		return string(b[:n]) + "…"
+	}
+	return string(b)
 }
